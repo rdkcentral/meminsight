@@ -1,0 +1,146 @@
+name: Component Release Finish On Approval
+
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release-finish-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  finish-release:
+    name: Finish release when PR is approved
+    if: >
+      github.event.review.state == 'approved' &&
+      github.event.pull_request.base.ref == 'main' &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    env:
+      REPO: ${{ github.repository }}
+      ACTOR: ${{ github.event.review.user.login }}
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+      APPROVED_SHA: ${{ github.event.review.commit_id }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+
+    steps:
+      - name: Check approval status
+        id: approvals
+        run: |
+          set -euo pipefail
+          decision=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json reviewDecision -q '.reviewDecision')
+          echo "PR #${PR_NUMBER} review decision: ${decision}"
+          if [ "${decision}" = "APPROVED" ]; then
+            echo "should_finish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "PR is not fully approved yet. Waiting."
+            echo "should_finish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.approvals.outputs.should_finish == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RDKCM_DEPLOY_KEY }}
+
+      - name: Install release tools
+        if: steps.approvals.outputs.should_finish == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git-flow
+
+      - name: Configure git identity
+        if: steps.approvals.outputs.should_finish == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "${ACTOR}"
+          git config user.email "${ACTOR}@users.noreply.github.com"
+
+      - name: Finish release and push
+        id: finish
+        if: steps.approvals.outputs.should_finish == 'true'
+        run: |
+          set -euo pipefail
+          release_version="${RELEASE_BRANCH#release/}"
+
+          git fetch --prune origin
+
+          # An existing tag only counts as done if the approved commit is already on main;
+          # otherwise the tag belongs to something else (e.g. a hotfix) and this is a conflict.
+          if git ls-remote --exit-code --tags origin "refs/tags/${release_version}" >/dev/null 2>&1; then
+            if git merge-base --is-ancestor "${APPROVED_SHA}" "refs/remotes/origin/main" 2>/dev/null; then
+              echo "Tag ${release_version} exists and approved commit is already on main. Release already finished."
+              echo "finished=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "ERROR: Tag ${release_version} already exists on origin but this release was not merged to main. Aborting."
+            exit 1
+          fi
+
+          # Pin the release to the exact commit that was approved
+          if ! git show-ref --verify --quiet "refs/remotes/origin/${RELEASE_BRANCH}"; then
+            echo "${RELEASE_BRANCH} does not exist on origin."
+            exit 1
+          fi
+          remote_sha=$(git rev-parse "refs/remotes/origin/${RELEASE_BRANCH}")
+          if [ "${remote_sha}" != "${APPROVED_SHA}" ]; then
+            echo "ERROR: ${RELEASE_BRANCH} head (${remote_sha}) differs from approved commit (${APPROVED_SHA}). Aborting."
+            exit 1
+          fi
+          git checkout -B "${RELEASE_BRANCH}" "${APPROVED_SHA}"
+
+          # Ensure main and develop exist locally
+          git checkout main 2>/dev/null || git checkout -b main origin/main
+          git checkout develop 2>/dev/null || git checkout -b develop origin/develop
+          git checkout "${RELEASE_BRANCH}"
+
+          # Initialize git-flow with main as production branch
+          git config gitflow.branch.master main
+          git config gitflow.branch.develop develop
+          git config gitflow.prefix.feature feature/
+          git config gitflow.prefix.release release/
+          git config gitflow.prefix.hotfix hotfix/
+          git config gitflow.prefix.support support/
+          git config gitflow.prefix.versiontag ""
+          git flow init -d
+
+          # Finish release: merges to main + develop, creates tag
+          git flow release finish -m "Release ${release_version}" "${release_version}"
+
+          # Re-verify the PR is still open, targets main, and has the same approved head right before publishing
+          live_state=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json state,baseRefName,headRefOid,reviewDecision \
+            -q '.state + " " + .baseRefName + " " + .headRefOid + " " + .reviewDecision')
+          if [ "${live_state}" != "OPEN main ${APPROVED_SHA} APPROVED" ]; then
+            echo "ERROR: PR state, base, head or approval changed before publish (${live_state}). Aborting."
+            exit 1
+          fi
+
+          git push --atomic origin "refs/heads/main" "refs/heads/develop" "refs/tags/${release_version}"
+          echo "finished=true" >> "$GITHUB_OUTPUT"
+          # Keep the branch if someone pushed to it after approval
+          git push --force-with-lease="refs/heads/${RELEASE_BRANCH}:${APPROVED_SHA}" \
+            origin ":refs/heads/${RELEASE_BRANCH}" || true
+
+      - name: Close the release PR
+        if: steps.finish.outputs.finished == 'true'
+        run: |
+          set -euo pipefail
+          gh pr close "${PR_NUMBER}" --repo "${REPO}" --comment "Release finished by automation. Merged via git flow release finish." || true
+
+      - name: Workflow summary
+        if: always()
+        run: |
+          {
+            echo "## Release Finish On Approval"
+            echo "- Repository: ${REPO}"
+            echo "- Release branch: ${RELEASE_BRANCH}"
+            echo "- Triggered by review: ${{ github.event.review.state }}"
+            echo "- Finished release: ${{ steps.finish.outputs.finished || 'false' }}"
+          } >> "$GITHUB_STEP_SUMMARY"
