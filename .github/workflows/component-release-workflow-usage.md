@@ -30,7 +30,7 @@ This prevents two runs for the same version/type from racing on branches/tags.
 **Main release - auto-complete**
 1. Validates version format.
 2. Runs `git flow release start` -> changelog -> `release publish` -> `release finish`.
-3. Pushes `main`, `develop`, and tags.
+3. Pushes `main`, `develop`, and tags, then deletes `release/<version>` only if it still points at the commit this run published.
 
 **Main release - approvable**
 1. Validates version format.
@@ -55,8 +55,8 @@ Triggered on approved review for `release/*` PRs targeting `main`.
 2. If tag `<version>` already exists: treats the release as finished only when the approved commit is already on `main`; otherwise fails (for example, the tag was created by a hotfix) and leaves the PR open.
 3. Checks out the exact reviewed commit (`review.commit_id`); aborts if `release/<version>` on origin has moved.
 4. Runs `git flow release finish` (merge to `main` + `develop`, create tag).
-5. Re-checks that the PR head is unchanged and still `APPROVED`, then pushes `main`, `develop`, and tags.
-6. Deletes remote `release/<version>` branch.
+5. Re-checks that the PR is still `OPEN`, still targets `main`, has the same head commit and is still `APPROVED`, then pushes `main`, `develop`, and tags.
+6. Deletes remote `release/<version>` branch only if it still points at the approved commit (commits pushed after approval are preserved).
 7. Closes the release PR only after the release is confirmed finished.
 
 ## Authentication and Secrets

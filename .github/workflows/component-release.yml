@@ -121,15 +121,18 @@ jobs:
             git commit -m "${RELEASE_VERSION} release changelog updates"
           fi
           git flow release publish "${RELEASE_VERSION}"
+          published_sha=$(git rev-parse "release/${RELEASE_VERSION}")
           # Only mark the remote branch as ours once publish has actually created it
           {
             echo "CREATED_RELEASE_BRANCH=true"
-            echo "RELEASE_BRANCH_SHA=$(git rev-parse "release/${RELEASE_VERSION}")"
+            echo "RELEASE_BRANCH_SHA=${published_sha}"
           } >> "$GITHUB_ENV"
           git flow release finish -m "${RELEASE_VERSION} release" "${RELEASE_VERSION}"
           echo "CREATED_TAG=true" >> "$GITHUB_ENV"
           git push --atomic origin "refs/heads/main" "refs/heads/develop" "refs/tags/${RELEASE_VERSION}"
-          git push origin --delete "release/${RELEASE_VERSION}" || true
+          # Keep the branch if someone pushed to it after this run published it
+          git push --force-with-lease="refs/heads/release/${RELEASE_VERSION}:${published_sha}" \
+            origin ":refs/heads/release/${RELEASE_VERSION}" || true
 
       #
       # ── APPROVABLE RELEASE ──

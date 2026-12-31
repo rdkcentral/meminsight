@@ -114,16 +114,19 @@ jobs:
           # Finish release: merges to main + develop, creates tag
           git flow release finish -m "Release ${release_version}" "${release_version}"
 
-          # Re-verify the PR head and approval right before publishing
-          live_state=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json headRefOid,reviewDecision -q '.headRefOid + " " + .reviewDecision')
-          if [ "${live_state}" != "${APPROVED_SHA} APPROVED" ]; then
-            echo "ERROR: PR head or approval changed before publish (${live_state}). Aborting."
+          # Re-verify the PR is still open, targets main, and has the same approved head right before publishing
+          live_state=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json state,baseRefName,headRefOid,reviewDecision \
+            -q '.state + " " + .baseRefName + " " + .headRefOid + " " + .reviewDecision')
+          if [ "${live_state}" != "OPEN main ${APPROVED_SHA} APPROVED" ]; then
+            echo "ERROR: PR state, base, head or approval changed before publish (${live_state}). Aborting."
             exit 1
           fi
 
           git push --atomic origin "refs/heads/main" "refs/heads/develop" "refs/tags/${release_version}"
           echo "finished=true" >> "$GITHUB_OUTPUT"
-          git push origin --delete "${RELEASE_BRANCH}" || true
+          # Keep the branch if someone pushed to it after approval
+          git push --force-with-lease="refs/heads/${RELEASE_BRANCH}:${APPROVED_SHA}" \
+            origin ":refs/heads/${RELEASE_BRANCH}" || true
 
       - name: Close the release PR
         if: steps.finish.outputs.finished == 'true'
