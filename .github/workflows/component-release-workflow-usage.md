@@ -41,8 +41,8 @@ This prevents two runs for the same version/type from racing on branches/tags.
 
 **Hotfix (always auto-complete)**
 1. Requires `source_branch` input.
-2. Validates `source_branch` against `^[A-Za-z0-9._/-]+$`.
-3. Creates/uses `hotfix/<version>` from `source_branch`, updates changelog, merges back into `source_branch` only.
+2. Validates `source_branch` against `^support/[A-Za-z0-9._/-]+$` (so `main`/`develop` are rejected).
+3. Creates or reuses `hotfix/<version>` (local or existing on origin) from `source_branch`, updates changelog, merges back into `source_branch` only.
 4. Creates tag `<version>`.
 5. Pushes only `source_branch` and tag (`main`/`develop` are not pushed).
 
@@ -52,9 +52,9 @@ Triggered on approved review for `release/*` PRs targeting `main`.
 
 #### What it does
 1. Verifies PR review decision is `APPROVED`.
-2. Checks out release branch.
+2. Checks out the exact approved commit (`pull_request.head.sha`); aborts if `release/<version>` on origin has moved.
 3. Runs `git flow release finish` (merge to `main` + `develop`, create tag).
-4. Pushes `main`, `develop`, and tags.
+4. Re-checks that the PR head is unchanged and still `APPROVED`, then pushes `main`, `develop`, and tags.
 5. Deletes remote `release/<version>` branch.
 6. Closes the release PR.
 
@@ -75,9 +75,9 @@ Why `github.token`:
 
 On failure, cleanup only removes refs created by the current run:
 
-- Deletes tag only if the run created that tag.
+- Deletes the local tag only if the run created it. Remote tags are never deleted: pushes are atomic, so a failed publish never creates the remote tag, and deleting it could remove a release published by another run.
 - Deletes `release/<version>` only if the run created that local release branch.
-- Deletes `hotfix/<version>` only if the run created that local hotfix branch.
+- `hotfix/<version>` is never pushed, so no remote hotfix cleanup is needed.
 - Skips cleanup if repository checkout is unavailable.
 
 ## Prerequisites
@@ -89,8 +89,8 @@ On failure, cleanup only removes refs created by the current run:
 
 ### Branch Protection
 
-- For approvable flow: enforce PR review rules on `develop`.
-- For auto-complete flow pushes to `develop`: ensure the automation actor has appropriate bypass rights in repository rules.
+- For approvable flow: enforce required PR reviews on `main` (release PRs target `main`; without a review rule `reviewDecision` stays empty and the release never finishes).
+- Both main-release modes push directly to `main` and `develop`; hotfix pushes directly to `support/*`. The `RDKCM_DEPLOY_KEY` deploy key must have write access and bypass rights in branch protection / repository rules for `main`, `develop`, and `support/*`.
 
 ## Version Format
 

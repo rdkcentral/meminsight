@@ -25,15 +25,16 @@ jobs:
       ACTOR: ${{ github.event.review.user.login }}
       GH_TOKEN: ${{ github.token }}
       RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+      APPROVED_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
 
     steps:
       - name: Check approval status
         id: approvals
         run: |
           set -euo pipefail
-          pr_number="${{ github.event.pull_request.number }}"
-          decision=$(gh pr view --repo "${REPO}" "${pr_number}" --json reviewDecision -q '.reviewDecision')
-          echo "PR #${pr_number} review decision: ${decision}"
+          decision=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json reviewDecision -q '.reviewDecision')
+          echo "PR #${PR_NUMBER} review decision: ${decision}"
           if [ "${decision}" = "APPROVED" ]; then
             echo "should_finish=true" >> "$GITHUB_OUTPUT"
           else
@@ -76,15 +77,17 @@ jobs:
             exit 0
           fi
 
-          # Checkout the release branch
-          if git show-ref --verify --quiet "refs/heads/${RELEASE_BRANCH}"; then
-            git checkout "${RELEASE_BRANCH}"
-          elif git ls-remote --exit-code --heads origin "${RELEASE_BRANCH}" >/dev/null 2>&1; then
-            git checkout -b "${RELEASE_BRANCH}" "origin/${RELEASE_BRANCH}"
-          else
-            echo "${RELEASE_BRANCH} does not exist locally or on origin."
+          # Pin the release to the exact commit that was approved
+          if ! git show-ref --verify --quiet "refs/remotes/origin/${RELEASE_BRANCH}"; then
+            echo "${RELEASE_BRANCH} does not exist on origin."
             exit 1
           fi
+          remote_sha=$(git rev-parse "refs/remotes/origin/${RELEASE_BRANCH}")
+          if [ "${remote_sha}" != "${APPROVED_SHA}" ]; then
+            echo "ERROR: ${RELEASE_BRANCH} head (${remote_sha}) differs from approved commit (${APPROVED_SHA}). Aborting."
+            exit 1
+          fi
+          git checkout -B "${RELEASE_BRANCH}" "${APPROVED_SHA}"
 
           # Ensure main and develop exist locally
           git checkout main 2>/dev/null || git checkout -b main origin/main
@@ -103,6 +106,14 @@ jobs:
 
           # Finish release: merges to main + develop, creates tag
           git flow release finish -m "Release ${release_version}" "${release_version}"
+
+          # Re-verify the PR head and approval right before publishing
+          live_state=$(gh pr view --repo "${REPO}" "${PR_NUMBER}" --json headRefOid,reviewDecision -q '.headRefOid + " " + .reviewDecision')
+          if [ "${live_state}" != "${APPROVED_SHA} APPROVED" ]; then
+            echo "ERROR: PR head or approval changed before publish (${live_state}). Aborting."
+            exit 1
+          fi
+
           git push --atomic origin "refs/heads/main" "refs/heads/develop" "refs/tags/${release_version}"
           git push origin --delete "${RELEASE_BRANCH}" || true
 
@@ -110,8 +121,7 @@ jobs:
         if: steps.approvals.outputs.should_finish == 'true'
         run: |
           set -euo pipefail
-          pr_number="${{ github.event.pull_request.number }}"
-          gh pr close "${pr_number}" --repo "${REPO}" --comment "Release finished by automation. Merged via git flow release finish." || true
+          gh pr close "${PR_NUMBER}" --repo "${REPO}" --comment "Release finished by automation. Merged via git flow release finish." || true
 
       - name: Workflow summary
         if: always()

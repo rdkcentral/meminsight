@@ -22,7 +22,7 @@ on:
           - approvable
           - auto-complete
       source_branch:
-        description: "Support branch for hotfix (e.g. support/5.0). Required for hotfix, ignored for main release."
+        description: "Support branch for hotfix (must start with support/, e.g. support/5.0). Required for hotfix, ignored for main release."
         required: false
         type: string
 
@@ -176,9 +176,9 @@ jobs:
             echo "ERROR: source_branch is required for hotfix release."
             exit 1
           fi
-          if ! [[ "${SOURCE_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
-            echo "ERROR: source_branch contains invalid characters."
-            echo "Only alphanumeric characters, dots, underscores, hyphens, and slashes are allowed."
+          if ! [[ "${SOURCE_BRANCH}" =~ ^support/[A-Za-z0-9._/-]+$ ]]; then
+            echo "ERROR: source_branch must be a support branch (support/<name>)."
+            echo "Only alphanumeric characters, dots, underscores, hyphens, and slashes are allowed after 'support/'."
             exit 1
           fi
 
@@ -203,6 +203,8 @@ jobs:
           hotfix_branch="hotfix/${RELEASE_VERSION}"
           if git show-ref --verify --quiet "refs/heads/${hotfix_branch}"; then
             git checkout "${hotfix_branch}"
+          elif git show-ref --verify --quiet "refs/remotes/origin/${hotfix_branch}"; then
+            git checkout -B "${hotfix_branch}" "origin/${hotfix_branch}"
           else
             git checkout -b "${hotfix_branch}" "${SOURCE_BRANCH}"
             echo "CREATED_HOTFIX_BRANCH=true" >> "$GITHUB_ENV"
@@ -235,9 +237,10 @@ jobs:
             exit 0
           fi
 
+          # Atomic push means a failed publish never created the remote tag, so only
+          # remove the local tag; deleting the remote one could remove another run's release.
           if [[ "${CREATED_TAG:-false}" == "true" ]] && git rev-parse -q --verify "refs/tags/${RELEASE_VERSION}" >/dev/null 2>&1; then
             git tag -d "${RELEASE_VERSION}" 2>/dev/null || true
-            git push origin ":refs/tags/${RELEASE_VERSION}" 2>/dev/null || true
           fi
 
           if [[ "${RELEASE_TYPE}" == "main" ]]; then
