@@ -66,6 +66,7 @@ jobs:
         run: |
           {
             echo "CREATED_RELEASE_BRANCH=false"
+            echo "RELEASE_BRANCH_SHA="
             echo "CREATED_HOTFIX_BRANCH=false"
             echo "CREATED_TAG=false"
           } >> "$GITHUB_ENV"
@@ -114,13 +115,17 @@ jobs:
           fi
 
           git flow release start "${RELEASE_VERSION}"
-          echo "CREATED_RELEASE_BRANCH=true" >> "$GITHUB_ENV"
           auto-changelog -v "${RELEASE_VERSION}"
           git add CHANGELOG.md
           if ! git diff --cached --quiet; then
             git commit -m "${RELEASE_VERSION} release changelog updates"
           fi
           git flow release publish "${RELEASE_VERSION}"
+          # Only mark the remote branch as ours once publish has actually created it
+          {
+            echo "CREATED_RELEASE_BRANCH=true"
+            echo "RELEASE_BRANCH_SHA=$(git rev-parse "release/${RELEASE_VERSION}")"
+          } >> "$GITHUB_ENV"
           git flow release finish -m "${RELEASE_VERSION} release" "${RELEASE_VERSION}"
           echo "CREATED_TAG=true" >> "$GITHUB_ENV"
           git push --atomic origin "refs/heads/main" "refs/heads/develop" "refs/tags/${RELEASE_VERSION}"
@@ -144,13 +149,16 @@ jobs:
             echo "${release_branch} already exists on remote. Skipping release start."
           else
             git flow release start "${RELEASE_VERSION}"
-            echo "CREATED_RELEASE_BRANCH=true" >> "$GITHUB_ENV"
             auto-changelog -v "${RELEASE_VERSION}"
             git add CHANGELOG.md
             if ! git diff --cached --quiet; then
               git commit -m "${RELEASE_VERSION} release changelog updates"
             fi
             git flow release publish "${RELEASE_VERSION}"
+            {
+              echo "CREATED_RELEASE_BRANCH=true"
+              echo "RELEASE_BRANCH_SHA=$(git rev-parse "${release_branch}")"
+            } >> "$GITHUB_ENV"
           fi
 
           existing_pr=$(gh pr list --head "${release_branch}" --base main --state open --json number -q '.[0].number')
@@ -201,13 +209,29 @@ jobs:
           git checkout -B "${SOURCE_BRANCH}" "origin/${SOURCE_BRANCH}"
 
           hotfix_branch="hotfix/${RELEASE_VERSION}"
+          reused_hotfix=false
           if git show-ref --verify --quiet "refs/heads/${hotfix_branch}"; then
             git checkout "${hotfix_branch}"
+            reused_hotfix=true
           elif git show-ref --verify --quiet "refs/remotes/origin/${hotfix_branch}"; then
             git checkout -B "${hotfix_branch}" "origin/${hotfix_branch}"
+            reused_hotfix=true
           else
             git checkout -b "${hotfix_branch}" "${SOURCE_BRANCH}"
             echo "CREATED_HOTFIX_BRANCH=true" >> "$GITHUB_ENV"
+          fi
+
+          # A reused hotfix branch must not carry commits from main, develop or other support lines
+          if [ "${reused_hotfix}" = "true" ]; then
+            other_lines=$(git for-each-ref --format='%(refname)' \
+              refs/remotes/origin/main refs/remotes/origin/develop refs/remotes/origin/support/ \
+              | grep -vxF "refs/remotes/origin/${SOURCE_BRANCH}" || true)
+            all_new=$(git rev-list --count "${hotfix_branch}" --not "origin/${SOURCE_BRANCH}")
+            only_hotfix=$(git rev-list --count "${hotfix_branch}" --not "origin/${SOURCE_BRANCH}" ${other_lines})
+            if [ "${all_new}" != "${only_hotfix}" ]; then
+              echo "ERROR: existing ${hotfix_branch} contains commits from another branch line, not only from ${SOURCE_BRANCH}. Aborting."
+              exit 1
+            fi
           fi
 
           auto-changelog -v "${RELEASE_VERSION}"
@@ -244,8 +268,10 @@ jobs:
           fi
 
           if [[ "${RELEASE_TYPE}" == "main" ]]; then
-            if [[ "${CREATED_RELEASE_BRANCH:-false}" == "true" ]] && git show-ref --verify --quiet "refs/heads/release/${RELEASE_VERSION}"; then
-              git push origin --delete "release/${RELEASE_VERSION}" 2>/dev/null || true
+            # Delete only the branch this run published, and only if it still points at what we pushed
+            if [[ "${CREATED_RELEASE_BRANCH:-false}" == "true" && -n "${RELEASE_BRANCH_SHA:-}" ]]; then
+              git push --force-with-lease="refs/heads/release/${RELEASE_VERSION}:${RELEASE_BRANCH_SHA}" \
+                origin ":refs/heads/release/${RELEASE_VERSION}" 2>/dev/null || true
             fi
           fi
 

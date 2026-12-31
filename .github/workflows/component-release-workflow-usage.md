@@ -42,7 +42,7 @@ This prevents two runs for the same version/type from racing on branches/tags.
 **Hotfix (always auto-complete)**
 1. Requires `source_branch` input.
 2. Validates `source_branch` against `^support/[A-Za-z0-9._/-]+$` (so `main`/`develop` are rejected).
-3. Creates or reuses `hotfix/<version>` (local or existing on origin) from `source_branch`, updates changelog, merges back into `source_branch` only.
+3. Creates or reuses `hotfix/<version>` (local or existing on origin) from `source_branch`, updates changelog, merges back into `source_branch` only. A reused hotfix branch is rejected if it contains commits from `main`, `develop` or another `support/*` line.
 4. Creates tag `<version>`.
 5. Pushes only `source_branch` and tag (`main`/`develop` are not pushed).
 
@@ -52,11 +52,12 @@ Triggered on approved review for `release/*` PRs targeting `main`.
 
 #### What it does
 1. Verifies PR review decision is `APPROVED`.
-2. Checks out the exact approved commit (`pull_request.head.sha`); aborts if `release/<version>` on origin has moved.
-3. Runs `git flow release finish` (merge to `main` + `develop`, create tag).
-4. Re-checks that the PR head is unchanged and still `APPROVED`, then pushes `main`, `develop`, and tags.
-5. Deletes remote `release/<version>` branch.
-6. Closes the release PR.
+2. If tag `<version>` already exists: treats the release as finished only when the approved commit is already on `main`; otherwise fails (for example, the tag was created by a hotfix) and leaves the PR open.
+3. Checks out the exact reviewed commit (`review.commit_id`); aborts if `release/<version>` on origin has moved.
+4. Runs `git flow release finish` (merge to `main` + `develop`, create tag).
+5. Re-checks that the PR head is unchanged and still `APPROVED`, then pushes `main`, `develop`, and tags.
+6. Deletes remote `release/<version>` branch.
+7. Closes the release PR only after the release is confirmed finished.
 
 ## Authentication and Secrets
 
@@ -76,7 +77,7 @@ Why `github.token`:
 On failure, cleanup only removes refs created by the current run:
 
 - Deletes the local tag only if the run created it. Remote tags are never deleted: pushes are atomic, so a failed publish never creates the remote tag, and deleting it could remove a release published by another run.
-- Deletes `release/<version>` only if the run created that local release branch.
+- Deletes remote `release/<version>` only if this run successfully published it, and only if it still points at the commit this run pushed (`--force-with-lease`). An existing release branch from another run is never deleted.
 - `hotfix/<version>` is never pushed, so no remote hotfix cleanup is needed.
 - Skips cleanup if repository checkout is unavailable.
 
