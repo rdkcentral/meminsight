@@ -21,12 +21,12 @@ echo "=========================================="
 echo "Running meminsight Unit Tests"
 echo "=========================================="
 
-# Find meminsight binary location
+# Find meminsight binary location (prefer the freshly built binary over any in PATH)
 MEM_BIN=""
-if command -v meminsight >/dev/null 2>&1; then
-    MEM_BIN=$(command -v meminsight)
-elif [ -f "./meminsight" ]; then
+if [ -x "./meminsight" ]; then
     MEM_BIN="./meminsight"
+elif command -v meminsight >/dev/null 2>&1; then
+    MEM_BIN=$(command -v meminsight)
 fi
 
 if [ ! -f "$MEM_BIN" ]; then
